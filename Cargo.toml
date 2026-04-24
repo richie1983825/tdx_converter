@@ -1,0 +1,11 @@
+[package]
+name = "tdx_converter"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+arrow-array = "58.1.0"
+arrow-schema = "58.1.0"
+chrono = "0.4.44"
+parquet = { version = "58.1.0", features = ["arrow"] }
+thiserror = "2.0.18"
