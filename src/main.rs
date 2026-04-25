@@ -80,13 +80,13 @@ fn main() {
         eprintln!();
         eprintln!("  stock: Day file prefix (e.g. sh588200, sz159325)");
         eprintln!("  --source <dir>: TDX vipdoc directory (default: /mnt/c/new_tdx64/vipdoc)");
-        eprintln!("  --output <dir>: Output directory (default: .)");
+        eprintln!("  --output <dir>: Output directory (default: parquets)");
         std::process::exit(1);
     }
 
     let stock = &args[1];
     let mut source_root = DEFAULT_SOURCE_ROOT.to_string();
-    let mut output_dir = ".".to_string();
+    let mut output_dir = "parquets".to_string();
 
     let mut i = 2;
     while i < args.len() {
