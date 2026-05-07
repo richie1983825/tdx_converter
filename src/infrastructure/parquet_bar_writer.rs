@@ -6,7 +6,7 @@ use arrow_array::{Array, Float64Array, Int64Array, RecordBatch, TimestampMicrose
 use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use parquet::arrow::ArrowWriter;
 
-use crate::domain::market_bar::MarketBar;
+use crate::domain::market_bar::{MarketBar, MinuteBar};
 
 fn trade_date_to_timestamp_us(date: i32) -> i64 {
     let year = (date / 10000) as i32;
@@ -166,6 +166,104 @@ pub fn write_backward_adjusted_market_bars_to_parquet(
     adj_factors: &[f64],
 ) -> Result<(), String> {
     write_market_bars_to_parquet_impl(path, bars, adj_factors, AdjustMode::Backward)
+}
+
+fn minute_trade_date_to_timestamp_us(trade_date: i32, trade_time: i32) -> i64 {
+    let year = (trade_date / 10000) as i32;
+    let month = ((trade_date % 10000) / 100) as u32;
+    let day = (trade_date % 100) as u32;
+    let hour = (trade_time / 60) as u32;
+    let min = (trade_time % 60) as u32;
+
+    chrono::NaiveDate::from_ymd_opt(year, month, day)
+        .and_then(|d| d.and_hms_opt(hour, min, 0))
+        .map(|dt| dt.and_utc().timestamp_micros())
+        .unwrap_or(0)
+}
+
+fn build_minute_pandas_metadata() -> String {
+    let columns = [
+        r#"{"name":"Open","field_name":"Open","pandas_type":"float64","numpy_type":"float64","metadata":null}"#,
+        r#"{"name":"High","field_name":"High","pandas_type":"float64","numpy_type":"float64","metadata":null}"#,
+        r#"{"name":"Low","field_name":"Low","pandas_type":"float64","numpy_type":"float64","metadata":null}"#,
+        r#"{"name":"Close","field_name":"Close","pandas_type":"float64","numpy_type":"float64","metadata":null}"#,
+        r#"{"name":"Volume","field_name":"Volume","pandas_type":"int64","numpy_type":"int64","metadata":null}"#,
+        r#"{"name":"Amount","field_name":"Amount","pandas_type":"float64","numpy_type":"float64","metadata":null}"#,
+        r#"{"name":"trade_date","field_name":"trade_date","pandas_type":"datetime","numpy_type":"datetime64[us]","metadata":null}"#,
+    ];
+    let columns_json = columns.join(",");
+
+    format!(
+        r#"{{"index_columns":["trade_date"],"column_indexes":[{{"name":null,"field_name":null,"pandas_type":"unicode","numpy_type":"str","metadata":{{"encoding":"UTF-8"}}}}],"columns":[{columns_json}],"attributes":{{}},"creator":{{"library":"pyarrow","version":"24.0.0"}},"pandas_version":"3.0.2"}}"#
+    )
+}
+
+/// 将分钟线数据写入 Parquet 文件。
+///
+/// `trade_date` 和 `trade_time` 合并为带时分信息的 Timestamp 列，作为 Pandas Datetime 索引。
+pub fn write_minute_bars_to_parquet(path: &Path, bars: &[MinuteBar]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("create_dir_all {}: {err}", parent.display()))?;
+    }
+
+    let opens: Vec<f64> = bars.iter().map(|b| b.open).collect();
+    let highs: Vec<f64> = bars.iter().map(|b| b.high).collect();
+    let lows: Vec<f64> = bars.iter().map(|b| b.low).collect();
+    let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
+    let volumes: Vec<i64> = bars.iter().map(|b| b.volume).collect();
+    let amounts: Vec<f64> = bars.iter().map(|b| b.amount).collect();
+    let trade_dates: Vec<i64> = bars
+        .iter()
+        .map(|b| minute_trade_date_to_timestamp_us(b.trade_date, b.trade_time))
+        .collect();
+
+    let fields = vec![
+        Field::new("Open", DataType::Float64, false),
+        Field::new("High", DataType::Float64, false),
+        Field::new("Low", DataType::Float64, false),
+        Field::new("Close", DataType::Float64, false),
+        Field::new("Volume", DataType::Int64, false),
+        Field::new("Amount", DataType::Float64, false),
+        Field::new(
+            "trade_date",
+            DataType::Timestamp(TimeUnit::Microsecond, None),
+            false,
+        ),
+    ];
+
+    let pandas_meta = build_minute_pandas_metadata();
+    let schema = Arc::new(Schema::new_with_metadata(
+        fields,
+        [("pandas".to_string(), pandas_meta)].into(),
+    ));
+
+    let columns: Vec<Arc<dyn Array>> = vec![
+        Arc::new(Float64Array::from(opens)),
+        Arc::new(Float64Array::from(highs)),
+        Arc::new(Float64Array::from(lows)),
+        Arc::new(Float64Array::from(closes)),
+        Arc::new(Int64Array::from(volumes)),
+        Arc::new(Float64Array::from(amounts)),
+        Arc::new(TimestampMicrosecondArray::from(trade_dates)),
+    ];
+
+    let batch = RecordBatch::try_new(schema.clone(), columns)
+        .map_err(|err| format!("record batch build failed: {err}"))?;
+
+    let file = File::create(path).map_err(|err| format!("create {}: {err}", path.display()))?;
+    let mut writer = ArrowWriter::try_new(file, schema, None)
+        .map_err(|err| format!("create parquet writer {}: {err}", path.display()))?;
+
+    writer
+        .write(&batch)
+        .map_err(|err| format!("write parquet batch {}: {err}", path.display()))?;
+
+    writer
+        .close()
+        .map_err(|err| format!("close parquet writer {}: {err}", path.display()))?;
+
+    Ok(())
 }
 
 #[cfg(test)]
